@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Ambulance: normal signals vs QMIX</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+ html,body{height:100%;margin:0;font-family:sans-serif}
+ body{display:flex;flex-direction:column}
+ #bar{padding:8px 12px;background:#222;color:#fff;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+ #bar select,#bar button{font-size:14px}
+ #grid{flex:1;display:grid;grid-template-columns:1fr 1fr;min-height:0}
+ .panel{position:relative;min-height:0;border-right:2px solid #222}
+ .map{position:absolute;top:0;left:0;right:0;bottom:0}
+ .title{position:absolute;top:8px;left:50px;z-index:1000;background:#fff;padding:4px 10px;border-radius:6px;font-weight:bold}
+ .info{position:absolute;bottom:8px;left:8px;z-index:1000;background:rgba(255,255,255,.95);padding:8px 10px;border-radius:6px;font-size:14px;line-height:1.5}
+ #summary{background:#f5f5f5;padding:8px 12px;font-size:13px;max-height:34vh;overflow:auto}
+ table{border-collapse:collapse} td,th{border:1px solid #bbb;padding:3px 8px;text-align:right}
+ @media (max-width:800px){#grid{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
+</style>
+</head>
+<body>
+<div id="bar">
+ <b>Smart Ambulance: normal signals vs QMIX</b>
+ Seed <select id="seed"></select>
+ <button id="pp">Pause</button>
+ <button id="rs">Restart</button>
+ Speed <select id="sp"><option value="5">5x</option><option value="10" selected>10x</option><option value="20">20x</option></select>
+</div>
+<div id="grid">
+ <div class="panel"><div class="title">Normal signals</div><div class="map" id="map-normal"></div><div class="info" id="info-normal"></div></div>
+ <div class="panel"><div class="title">QMIX signals</div><div class="map" id="map-qmix"></div><div class="info" id="info-qmix"></div></div>
+</div>
+<div id="summary"></div>
+<script>
+const COL = {go: '#1a9850', stop: '#d73027'};
+const SIDES = ['normal', 'qmix'];
+const NOTE = 'Average over 30 held-out seeds (11-40), 5x traffic: normal 448.6 s vs QMIX 451.4 s ambulance time; other traffic stopped 6347 vs 6653 vehicle-seconds. The seeds above were chosen in advance as the best, a typical and the worst of those 30.';
+let DATA, run = null, maps = {}, t = 0, playing = true, last = null, speed = 10, seed = null;
+
+fetch('replay.json').then(r => r.json()).then(d => { DATA = d; init(); });
+
+function init(){
+  const sel = document.getElementById('seed');
+  Object.keys(DATA.runs).forEach(s => {
+    const o = document.createElement('option');
+    o.value = s; o.textContent = 'Seed ' + s; sel.appendChild(o);
+  });
+  SIDES.forEach(side => {
+    const m = L.map('map-' + side, {preferCanvas: true});
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(m);
+    const line = L.polyline(DATA.route, {color: '#1f77b4', weight: 5, opacity: .6}).addTo(m);
+    m.fitBounds(line.getBounds().pad(0.15));
+    const sig = DATA.signals.map(p => L.circleMarker(p, {radius: 10, weight: 3, color: COL.stop, fillColor: COL.stop, fillOpacity: .9}).addTo(m));
+    const amb = L.circleMarker(DATA.route[0], {radius: 9, weight: 3, color: '#000', fillColor: '#fff', fillOpacity: 1}).addTo(m);
+    maps[side] = {m: m, sig: sig, amb: amb, cars: [], lastAmb: DATA.route[0]};
+  });
+  sel.onchange = () => load(sel.value);
+  document.getElementById('pp').onclick = e => { playing = !playing; e.target.textContent = playing ? 'Pause' : 'Play'; };
+  document.getElementById('rs').onclick = () => load(sel.value);
+  document.getElementById('sp').onchange = e => { speed = +e.target.value; };
+  load(sel.value);
+  requestAnimationFrame(loop);
+}
+
+function load(s){
+  seed = s; run = DATA.runs[s]; t = 0; last = null; playing = true;
+  document.getElementById('pp').textContent = 'Pause';
+  SIDES.forEach(side => { maps[side].lastAmb = DATA.route[0]; });
+  fillSummary();
+}
+
+function loop(ts){
+  if(last === null) last = ts;
+  const dt = (ts - last) / 1000; last = ts;
+  if(playing && run){
+    t += dt * speed;
+    const maxT = Math.max(run.normal.time || 0, run.qmix.time || 0);
+    if(t > maxT + 2){ playing = false; document.getElementById('pp').textContent = 'Play'; }
+  }
+  if(run) SIDES.forEach(draw);
+  requestAnimationFrame(loop);
+}
+
+function draw(side){
+  const R = run[side], fr = R.frames, M = maps[side];
+  const step = fr.length > 1 ? (fr[1][0] - fr[0][0]) : 2;
+  const i = Math.min(Math.floor(t / step), fr.length - 1);
+  const f = fr[i];
+  const arrived = (i === fr.length - 1);
+  if(f[1]) M.lastAmb = [f[1][0], f[1][1]];
+  M.amb.setLatLng(arrived ? DATA.route[DATA.route.length - 1] : M.lastAmb);
+  f[4].forEach((g, k) => {
+    const c = g ? COL.go : COL.stop;
+    M.sig[k].setStyle({color: c, fillColor: c});
+  });
+  const cars = f[5], n = cars.length / 3;
+  let grew = false;
+  while(M.cars.length < n){
+    M.cars.push(L.circleMarker([0, 0], {radius: 3, weight: 1, opacity: 0, fillOpacity: 0}).addTo(M.m));
+    grew = true;
+  }
+  if(grew){ M.sig.forEach(s => s.bringToFront()); M.amb.bringToFront(); }
+  for(let j = 0; j < M.cars.length; j++){
+    const mk = M.cars[j];
+    if(j < n){
+      const col = cars[3 * j + 2] ? COL.stop : COL.go;
+      mk.setLatLng([cars[3 * j], cars[3 * j + 1]]);
+      if(mk._col !== col){ mk.setStyle({color: col, fillColor: col, opacity: 1, fillOpacity: .8}); mk._col = col; }
+    } else if(mk._col !== 'hidden'){
+      mk.setStyle({opacity: 0, fillOpacity: 0}); mk._col = 'hidden';
+    }
+  }
+  const timeTxt = arrived
+    ? ('ARRIVED in <b>' + (R.time === null ? 'n/a' : R.time) + ' s</b>')
+    : ('Time: <b>' + Math.floor(t) + ' s</b>');
+  document.getElementById('info-' + side).innerHTML =
+    timeTxt + '<br>Ambulance speed: ' + (f[1] ? f[1][2] : 0) + ' m/s' +
+    '<br>Other vehicles stopped now: <b>' + f[2] + '</b>' +
+    '<br>Stopped vehicle-seconds so far: <b>' + f[3] + '</b>';
+}
+
+function fillSummary(){
+  let h = '<b>Same traffic in both windows (same random seed); only the signals differ.</b> Green dots = moving cars, red dots = stopped cars, white circle = ambulance, big circles = signals (green when green for the ambulance).<br><br>';
+  h += '<table><tr><th>Seed</th><th>Normal (s)</th><th>QMIX (s)</th><th>Change</th><th>Other traffic stopped, normal</th><th>QMIX</th></tr>';
+  Object.keys(DATA.runs).forEach(s => {
+    const n = DATA.runs[s].normal, q = DATA.runs[s].qmix;
+    let ch = '-';
+    if(n.time !== null && q.time !== null){
+      const pct = 100 * (n.time - q.time) / n.time;
+      ch = pct >= 0 ? pct.toFixed(1) + '% faster' : (-pct).toFixed(1) + '% slower';
+    }
+    h += '<tr' + (s === seed ? ' style="background:#ffe9a8"' : '') + '><td>' + s + '</td><td>' + n.time + '</td><td>' + q.time + '</td><td>' + ch + '</td><td>' + n.stopped_total + '</td><td>' + q.stopped_total + '</td></tr>';
+  });
+  h += '</table><br>' + NOTE;
+  document.getElementById('summary').innerHTML = h;
+}
+</script>
+</body>
+</html>

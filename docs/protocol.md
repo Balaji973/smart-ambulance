@@ -7,3 +7,5 @@ among candidates where the route crosses at least 5 signals and all 10 runs fini
 All candidates are reported, including the rejected ones.
 Measure: seconds the ambulance is stopped (below 1 m/s) within 250 m of a red signal, as a share of trip time.
 Scale per map: the highest tested traffic scale at which all 10 fixed-timing screening runs finish. Maps that gridlock at the lowest tested scale are rejected.
+Chosen trigger distance: ___ m (picked on screening seeds 101-110).
+Test once on seeds 41-70 at 5x traffic, route_sim, against fixed timing. Results reported whatever they show.
